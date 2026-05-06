@@ -148,10 +148,51 @@ function JobRow({ job, maxDuration }: { job: Job; maxDuration: number }) {
     const duration = computeDuration(job);
     return (
         <tr className="border-t border-gray-800/40 hover:bg-gray-800/20 transition-colors">
+            {/* Process ID */}
             <td className="pl-12 pr-4 py-2.5 text-[10px] font-mono text-gray-500">{job.uproc}</td>
+
+            {/* Label */}
             <td className="px-4 py-2.5 text-[11px] text-gray-300">{job.label || "—"}</td>
+
+            {/* Date */}
+            <td className="px-4 py-2.5 text-[10px] font-mono text-gray-500 whitespace-nowrap">
+                {job.start || "—"}
+            </td>
+
+            {/* Description: node · procno · nseq */}
+            <td className="px-4 py-2.5 max-w-[180px]">
+                <div className="flex flex-col gap-0.5">
+                    {job.node && (
+                        <span className="text-[10px] font-mono text-sky-400/70 truncate">
+                            <span className="text-gray-600">node </span>{job.node}
+                        </span>
+                    )}
+                    {(job.procno || job.nseq) && (
+                        <span className="text-[10px] font-mono text-purple-400/70">
+                            {job.procno && (
+                                <><span className="text-gray-600">proc </span>{job.procno}</>
+                            )}
+                            {job.procno && job.nseq && (
+                                <span className="text-gray-700"> · </span>
+                            )}
+                            {job.nseq && (
+                                <><span className="text-gray-600">seq </span>{job.nseq}</>
+                            )}
+                        </span>
+                    )}
+                    {!job.node && !job.procno && !job.nseq && (
+                        <span className="text-gray-700 text-[10px]">—</span>
+                    )}
+                </div>
+            </td>
+
+            {/* State */}
             <td className="px-4 py-2.5"><StateBadge state={job.state} /></td>
+
+            {/* Duration */}
             <td className="px-4 py-2.5"><DurationBar value={duration} max={maxDuration} /></td>
+
+            {/* Time range */}
             <td className="px-4 py-2.5 text-[10px] font-mono text-gray-600">
                 {job.startAt} → {job.endAt || "…"}
             </td>
@@ -179,6 +220,9 @@ function SessionRow({ session, globalMaxDuration }: { session: SessionGroup; glo
                     <div className="text-sm font-semibold text-gray-100 truncate">{session.label || "—"}</div>
                     <div className="text-[10px] text-gray-600 mt-0.5">{session.startDate}</div>
                 </td>
+                {/* Spacers for date + description columns */}
+                <td />
+                <td />
                 <td className="px-3 py-3.5"><StateBadge state={session.dominantState} /></td>
                 <td className="px-3 py-3.5"><DurationBar value={session.totalDuration} max={globalMaxDuration} /></td>
                 <td className="px-3 py-3.5 text-right pr-6">
@@ -208,7 +252,6 @@ function ClientSection({
 }) {
     const [collapsed, setCollapsed] = useState(!isActive);
 
-    // Auto-expand when selected from outside
     useEffect(() => {
         if (isActive) setCollapsed(false);
     }, [isActive]);
@@ -275,12 +318,15 @@ function ClientSection({
 
             {!collapsed && (
                 <div className="overflow-x-auto border-t border-gray-800">
-                    <table className="w-full min-w-[700px]">
+                    <table className="w-full min-w-[900px]">
                         <thead>
                             <tr className="bg-gray-900/80">
                                 <th className="pl-6 pr-2 py-2 w-8" />
                                 <th className="px-3 py-2 text-left text-[9px] font-black text-gray-600 uppercase tracking-widest">Session</th>
                                 <th className="px-3 py-2 text-left text-[9px] font-black text-gray-600 uppercase tracking-widest">Libellé</th>
+                                {/* Headers for the two new job-level columns */}
+                                <th className="px-3 py-2 text-left text-[9px] font-black text-gray-600 uppercase tracking-widest">Date</th>
+                                <th className="px-3 py-2 text-left text-[9px] font-black text-gray-600 uppercase tracking-widest">Détails</th>
                                 <th className="px-3 py-2 text-left text-[9px] font-black text-gray-600 uppercase tracking-widest">Statut</th>
                                 <th className="px-3 py-2 text-left text-[9px] font-black text-gray-600 uppercase tracking-widest">Durée</th>
                                 <th className="pr-6 py-2 text-right text-[9px] font-black text-gray-600 uppercase tracking-widest">Jobs</th>
@@ -303,7 +349,7 @@ function ClientSection({
 function SessionsContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
-    const preselected = searchParams.get("client"); // e.g. ?client=ROQUETTE
+    const preselected = searchParams.get("client");
 
     const [clients, setClients] = useState<ClientGroup[]>([]);
     const [loading, setLoading] = useState(true);
@@ -320,13 +366,12 @@ function SessionsContent() {
         const load = async () => {
             try {
                 setLoading(true);
-const res = await fetch("/api/sessions");
+                const res = await fetch("/api/sessions");
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data: Job[] = await res.json();
                 const built = buildClients(data);
                 setClients(built);
 
-                // Scroll to preselected client after render
                 if (preselected) {
                     setTimeout(() => {
                         document.getElementById(`client-${preselected}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -405,7 +450,6 @@ const res = await fetch("/api/sessions");
                 {/* Header */}
                 <div className="flex items-center justify-between mb-8">
                     <div className="flex items-center gap-4">
-                        {/* Back to dashboard */}
                         <button
                             onClick={() => router.push("/")}
                             className="flex items-center gap-2 px-3 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-400 hover:text-white transition-all text-xs font-black uppercase tracking-widest"
@@ -451,7 +495,6 @@ const res = await fetch("/api/sessions");
 
                 {/* Filters Bar */}
                 <div className="flex flex-wrap items-center gap-3 mb-6 bg-gray-900/50 rounded-2xl p-4 border border-gray-800">
-                    {/* Search */}
                     <div className="relative flex-1 min-w-48">
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-600" />
                         <input
@@ -463,7 +506,6 @@ const res = await fetch("/api/sessions");
                         />
                     </div>
 
-                    {/* Client filter */}
                     <div className="flex items-center gap-2">
                         <Filter className="w-3.5 h-3.5 text-gray-600" />
                         <select
@@ -484,7 +526,6 @@ const res = await fetch("/api/sessions");
                         </select>
                     </div>
 
-                    {/* State filter */}
                     <select
                         value={stateFilter}
                         onChange={e => setStateFilter(e.target.value)}
@@ -496,7 +537,6 @@ const res = await fetch("/api/sessions");
                         ))}
                     </select>
 
-                    {/* Sort */}
                     <div className="flex items-center gap-1 ml-auto">
                         <span className="text-[10px] text-gray-600 uppercase tracking-widest font-black mr-1">Trier par</span>
                         {(["state", "duration", "label"] as const).map(col => (
