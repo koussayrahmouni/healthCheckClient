@@ -28,6 +28,9 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
+import { useClassifier } from "@/hooks/useClassifier";
+import { useNotifications, AlertNotification } from "@/hooks/useNotifications";
+import NotificationPanel from "@/components/NotificationPanel";
 
 const TIMEFRAMES = [
   { label: "1h", value: 3600 },
@@ -38,7 +41,6 @@ const TIMEFRAMES = [
   { label: "7d", value: 604800 },
 ];
 
-// ─── Session state config (mirrors sessions/page.tsx) ────────────────────────
 const STATE_CONFIG: Record<string, { label: string; color: string; icon: React.FC<any>; priority: number }> = {
   INCIDENTE:            { label: "Incident",        color: "#ef4444", icon: XCircle,      priority: 0 },
   HORAIRE_DEPASSE:      { label: "Dépassé",         color: "#f97316", icon: AlertCircle,  priority: 1 },
@@ -53,8 +55,6 @@ const STATE_CONFIG: Record<string, { label: string; color: string; icon: React.F
   TERMINE:              { label: "Terminé",         color: "#374151", icon: CheckCircle2, priority: 7 },
 };
 const DEFAULT_STATE = { label: "Inconnu", color: "#9ca3af", icon: Activity, priority: 99 };
-
-// ─── Types ────────────────────────────────────────────────────────────────────
 
 type Host = {
   hostid: string;
@@ -105,8 +105,6 @@ type SessionGroup = {
   jobCount: number;
 };
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
 function dominantState(jobs: Job[]): string {
   const priority = (s: string) => STATE_CONFIG[s]?.priority ?? 99;
   return jobs.reduce(
@@ -127,12 +125,9 @@ function SessionStateDot({ state }: { state: string }) {
   );
 }
 
-// ─── Main Component ───────────────────────────────────────────────────────────
-
 export default function ZabbixDashboard() {
   const router = useRouter();
 
-  // Zabbix state
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [selectedHost, setSelectedHost] = useState<Host | null>(null);
@@ -145,12 +140,39 @@ export default function ZabbixDashboard() {
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [timeframe, setTimeframe] = useState(86400);
-
-  // Sessions sidebar state
   const [sessions, setSessions] = useState<SessionGroup[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
 
-  // ─── Zabbix API ─────────────────────────────────────────────────────────────
+  // Notification state
+  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [permission, setPermission] = useState<NotificationPermission | "unsupported">("default");
+  const { data: classifierData } = useClassifier();
+
+  const likelyRealAlerts: AlertNotification[] = (classifierData?.alerts ?? [])
+    .filter((a) => a.classification === "LIKELY REAL")
+    .map((a) => ({
+      eventid: a.eventid as string,
+      node: a.node as string,
+      zabbix_hostname: a.zabbix_hostname as string,
+      trigger_name: a.trigger_name as string,
+      severity: a.severity as number,
+      alert_time: a.alert_time as string,
+      maia_services: a.maia_services as string | null,
+      maia_types: a.maia_types as string | null,
+      reason: a.reason as string,
+    }));
+
+  const { requestPermission } = useNotifications(likelyRealAlerts, notificationsEnabled);
+
+  useEffect(() => {
+    if (!("Notification" in window)) { setPermission("unsupported"); return; }
+    setPermission(Notification.permission);
+  }, []);
+
+  async function handleRequestPermission() {
+    await requestPermission();
+    setPermission(("Notification" in window) ? Notification.permission : "unsupported");
+  }
 
   const fetchZabbix = async (method: string, params: any = {}) => {
     try {
@@ -176,9 +198,7 @@ export default function ZabbixDashboard() {
     hosts.forEach((host) => {
       let clientName = "Other";
       const clientGroup = host.groups.find(
-        (g) =>
-          g.name.includes("/") &&
-          (g.name.startsWith("HRA/") || g.name.startsWith("PLE/"))
+        (g) => g.name.includes("/") && (g.name.startsWith("HRA/") || g.name.startsWith("PLE/"))
       );
       if (clientGroup) {
         const parts = clientGroup.name.split("/");
@@ -192,10 +212,7 @@ export default function ZabbixDashboard() {
       clientMap.get(clientName)!.push(host);
     });
     return Array.from(clientMap.entries())
-      .map(([name, h]) => ({
-        name,
-        hosts: h.sort((a, b) => a.name.localeCompare(b.name)),
-      }))
+      .map(([name, h]) => ({ name, hosts: h.sort((a, b) => a.name.localeCompare(b.name)) }))
       .sort((a, b) => a.name.localeCompare(b.name));
   };
 
@@ -218,33 +235,23 @@ export default function ZabbixDashboard() {
     loadHosts();
   }, []);
 
-  // ─── Sessions loader (fires when client changes) ─────────────────────────────
-
   useEffect(() => {
-    if (!selectedClient) {
-      setSessions([]);
-      return;
-    }
+    if (!selectedClient) { setSessions([]); return; }
     const loadSessions = async () => {
       setLoadingSessions(true);
       setSessions([]);
       try {
-const res = await fetch("/api/sessions");
+        const res = await fetch("/api/sessions");
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const jobs: Job[] = await res.json();
-
-        // Filter by client name (nom field) and group by session
         const clientJobs = jobs.filter(
-          (j) =>
-            j.nom?.toLowerCase() === selectedClient.name.toLowerCase() &&
-            j.session
+          (j) => j.nom?.toLowerCase() === selectedClient.name.toLowerCase() && j.session
         );
         const sessMap = new Map<string, Job[]>();
         for (const job of clientJobs) {
           if (!sessMap.has(job.session!)) sessMap.set(job.session!, []);
           sessMap.get(job.session!)!.push(job);
         }
-
         const built: SessionGroup[] = Array.from(sessMap.entries())
           .map(([sessionId, sjobs]) => ({
             sessionId,
@@ -257,19 +264,15 @@ const res = await fetch("/api/sessions");
               (STATE_CONFIG[a.dominantState]?.priority ?? 99) -
               (STATE_CONFIG[b.dominantState]?.priority ?? 99)
           );
-
         setSessions(built);
       } catch (err: any) {
         console.error("Failed to load sessions:", err.message);
-        // Non-blocking: sessions panel just stays empty
       } finally {
         setLoadingSessions(false);
       }
     };
     loadSessions();
   }, [selectedClient?.name]);
-
-  // ─── Host details ────────────────────────────────────────────────────────────
 
   const selectHost = async (host: Host) => {
     setSelectedHost(host);
@@ -287,9 +290,7 @@ const res = await fetch("/api/sessions");
         sortfield: "eventid",
         sortorder: "DESC",
       });
-      setProblems(
-        problemsData.sort((a, b) => parseInt(b.clock) - parseInt(a.clock))
-      );
+      setProblems(problemsData.sort((a, b) => parseInt(b.clock) - parseInt(a.clock)));
     } catch (err) {
       console.error(err);
     } finally {
@@ -297,14 +298,10 @@ const res = await fetch("/api/sessions");
     }
   };
 
-  // ─── Metrics history ─────────────────────────────────────────────────────────
-
   useEffect(() => {
     const loadMetricsHistory = async () => {
       if (!selectedHost || items.length === 0) {
-        setCpuHistory([]);
-        setRamHistory([]);
-        setDiskHistory([]);
+        setCpuHistory([]); setRamHistory([]); setDiskHistory([]);
         return;
       }
       setLoadingHistory(true);
@@ -357,10 +354,7 @@ const res = await fetch("/api/sessions");
             let val = parseFloat(h.value);
             if (isInverted) val = 100 - val;
             return {
-              time: new Date(parseInt(h.clock) * 1000).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
+              time: new Date(parseInt(h.clock) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
               value: val,
             };
           });
@@ -381,8 +375,6 @@ const res = await fetch("/api/sessions");
     };
     loadMetricsHistory();
   }, [selectedHost?.hostid, timeframe, items]);
-
-  // ─── Metric helpers ───────────────────────────────────────────────────────────
 
   const getMetric = (keywords: string[]) =>
     items.find(
@@ -405,8 +397,6 @@ const res = await fetch("/api/sessions");
   const memoryMetric = getMetric(["memory", "ram"]);
   const diskMetric   = getMetric(["disk", "vfs.fs", "space", "storage", "/"]);
 
-  // ─── Timeframe selector ───────────────────────────────────────────────────────
-
   const timeframeSelector = (
     <div className="flex bg-gray-950 p-1 rounded-2xl gap-1 shadow-inner border border-gray-800">
       {TIMEFRAMES.map((tf) => (
@@ -425,17 +415,13 @@ const res = await fetch("/api/sessions");
     </div>
   );
 
-  // ─── Chart renderer ───────────────────────────────────────────────────────────
-
   const renderChart = (data: any[], color: string) => {
     if (loadingHistory) {
       return (
         <div className="h-[300px] flex items-center justify-center">
           <div className="flex flex-col items-center gap-3">
             <Activity className="w-10 h-10 text-emerald-400 animate-pulse" />
-            <p className="text-gray-600 uppercase tracking-widest text-[9px] font-black">
-              Syncing...
-            </p>
+            <p className="text-gray-600 uppercase tracking-widest text-[9px] font-black">Syncing...</p>
           </div>
         </div>
       );
@@ -443,64 +429,26 @@ const res = await fetch("/api/sessions");
     if (data.length === 0) {
       return (
         <div className="h-[300px] flex items-center justify-center bg-gray-950/30 rounded-2xl border border-dashed border-gray-800">
-          <p className="text-gray-600 text-xs font-mono uppercase tracking-widest">
-            No available data
-          </p>
+          <p className="text-gray-600 text-xs font-mono uppercase tracking-widest">No available data</p>
         </div>
       );
     }
     return (
       <ResponsiveContainer width="100%" height={300}>
         <LineChart data={data}>
-          <CartesianGrid
-            strokeDasharray="3 3"
-            stroke="#1f2937"
-            vertical={false}
-          />
-          <XAxis
-            dataKey="time"
-            stroke="#374151"
-            fontSize={9}
-            tickLine={false}
-            axisLine={false}
-            dy={10}
-            fontFamily="monospace"
-          />
-          <YAxis
-            stroke="#374151"
-            fontSize={9}
-            tickLine={false}
-            axisLine={false}
-            dx={-10}
-            fontFamily="monospace"
-          />
+          <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" vertical={false} />
+          <XAxis dataKey="time" stroke="#374151" fontSize={9} tickLine={false} axisLine={false} dy={10} fontFamily="monospace" />
+          <YAxis stroke="#374151" fontSize={9} tickLine={false} axisLine={false} dx={-10} fontFamily="monospace" />
           <Tooltip
-            contentStyle={{
-              backgroundColor: "#030712",
-              border: "1px solid #1f2937",
-              borderRadius: "16px",
-              boxShadow: "0 20px 25px -5px rgba(0,0,0,0.5)",
-              fontSize: "11px",
-              padding: "12px",
-              fontFamily: "monospace",
-            }}
+            contentStyle={{ backgroundColor: "#030712", border: "1px solid #1f2937", borderRadius: "16px", boxShadow: "0 20px 25px -5px rgba(0,0,0,0.5)", fontSize: "11px", padding: "12px", fontFamily: "monospace" }}
             itemStyle={{ color, fontWeight: "900" }}
             labelStyle={{ color: "#9ca3af", marginBottom: "4px" }}
           />
-          <Line
-            type="monotone"
-            dataKey="value"
-            stroke={color}
-            strokeWidth={4}
-            dot={false}
-            activeDot={{ r: 6, fill: color, stroke: "#fff", strokeWidth: 2 }}
-          />
+          <Line type="monotone" dataKey="value" stroke={color} strokeWidth={4} dot={false} activeDot={{ r: 6, fill: color, stroke: "#fff", strokeWidth: 2 }} />
         </LineChart>
       </ResponsiveContainer>
     );
   };
-
-  // ─── Render ───────────────────────────────────────────────────────────────────
 
   return (
     <div className="min-h-screen bg-gray-950 text-gray-100">
@@ -510,11 +458,17 @@ const res = await fetch("/api/sessions");
         <div className="flex items-center justify-between mb-10">
           <div className="flex items-center gap-3">
             <Monitor className="w-10 h-10 text-emerald-400" />
-            <h1 className="text-4xl font-bold tracking-tight">
-              Services Dashboard
-            </h1>
+            <h1 className="text-4xl font-bold tracking-tight">Services Dashboard</h1>
           </div>
           <div className="flex items-center gap-4">
+            {/* Notification Panel */}
+            <NotificationPanel
+              alerts={likelyRealAlerts}
+              notificationsEnabled={notificationsEnabled}
+              onToggleNotifications={() => setNotificationsEnabled((e) => !e)}
+              onRequestPermission={handleRequestPermission}
+              permission={permission}
+            />
             <button
               onClick={() => router.push("/sessions")}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all bg-gray-800 hover:bg-emerald-900/40 hover:text-emerald-400 hover:ring-1 hover:ring-emerald-500/50 text-gray-400"
@@ -522,15 +476,13 @@ const res = await fetch("/api/sessions");
               <LayoutGrid className="w-3.5 h-3.5" />
               Sessions Monitor
             </button>
-            <div className="text-sm text-gray-400">
-              Connected to Sopra HR Zabbix • Live data
-            </div>
+            <div className="text-sm text-gray-400">Connected to Sopra HR Zabbix • Live data</div>
           </div>
         </div>
 
         <div className="grid grid-cols-12 gap-8">
 
-          {/* ── LEFT SIDEBAR: 3 columns ── */}
+          {/* LEFT SIDEBAR */}
           <div className="col-span-5 flex gap-3 h-[calc(100vh-200px)]">
 
             {/* Column 1 — Clients */}
@@ -548,19 +500,14 @@ const res = await fetch("/api/sessions");
                   {clients.map((client) => (
                     <button
                       key={client.name}
-                      onClick={() => {
-                        setSelectedClient(client);
-                        setSelectedHost(null);
-                      }}
+                      onClick={() => { setSelectedClient(client); setSelectedHost(null); }}
                       className={`w-full text-left px-3 py-2.5 rounded-xl transition-all flex items-center justify-between hover:bg-gray-800 ${
                         selectedClient?.name === client.name
                           ? "bg-emerald-900/40 text-emerald-400 ring-1 ring-emerald-500/50"
                           : "text-gray-300"
                       }`}
                     >
-                      <span className="font-medium text-xs truncate">
-                        {client.name}
-                      </span>
+                      <span className="font-medium text-xs truncate">{client.name}</span>
                       <span className="text-[9px] bg-gray-800 px-1.5 py-0.5 rounded-full text-gray-500 font-mono flex-shrink-0 ml-1">
                         {client.hosts.length}
                       </span>
@@ -578,41 +525,43 @@ const res = await fetch("/api/sessions");
               </div>
               {!selectedClient ? (
                 <div className="flex-1 flex items-center justify-center">
-                  <p className="text-xs text-gray-600 italic text-center">
-                    Select a client
-                  </p>
+                  <p className="text-xs text-gray-600 italic text-center">Select a client</p>
                 </div>
               ) : (
                 <div className="space-y-0.5 overflow-y-auto flex-1 pr-1 custom-scrollbar">
-                  {selectedClient.hosts.map((host) => (
-                    <button
-                      key={host.hostid}
-                      onClick={() => selectHost(host)}
-                      className={`w-full text-left px-3 py-2.5 rounded-xl transition-all flex items-center justify-between hover:bg-gray-800 ${
-                        selectedHost?.hostid === host.hostid
-                          ? "bg-sky-900/40 text-sky-400 ring-1 ring-sky-500/50"
-                          : "text-gray-300"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-xs truncate">
-                          {host.name}
-                        </div>
-                        {host.description && (
-                          <div className="text-[9px] text-gray-500 truncate mt-0.5">
-                            {host.description}
+                  {selectedClient.hosts.map((host) => {
+                    const isInTrouble = likelyRealAlerts.some(
+                      (a) => a.zabbix_hostname === host.name
+                    );
+                    return (
+                      <button
+                        key={host.hostid}
+                        onClick={() => selectHost(host)}
+                        className={`w-full text-left px-3 py-2.5 rounded-xl transition-all flex items-center justify-between hover:bg-gray-800 ${
+                          selectedHost?.hostid === host.hostid
+                            ? "bg-sky-900/40 text-sky-400 ring-1 ring-sky-500/50"
+                            : "text-gray-300"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-xs truncate flex items-center gap-1.5">
+                            {host.name}
+                            {isInTrouble && (
+                              <span className="inline-block w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse flex-shrink-0" title="LIKELY REAL alert" />
+                            )}
                           </div>
-                        )}
-                      </div>
-                      <div
-                        className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ml-2 ${
+                          {host.description && (
+                            <div className="text-[9px] text-gray-500 truncate mt-0.5">{host.description}</div>
+                          )}
+                        </div>
+                        <div className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ml-2 ${
                           host.available === "1"
                             ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.5)]"
                             : "bg-red-400 shadow-[0_0_6px_rgba(248,113,113,0.5)]"
-                        }`}
-                      />
-                    </button>
-                  ))}
+                        }`} />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -626,23 +575,16 @@ const res = await fetch("/api/sessions");
                 </div>
                 {selectedClient && sessions.length > 0 && (
                   <button
-                    onClick={() =>
-                      router.push(
-                        `/sessions?client=${encodeURIComponent(selectedClient.name)}`
-                      )
-                    }
+                    onClick={() => router.push(`/sessions?client=${encodeURIComponent(selectedClient.name)}`)}
                     className="text-[9px] font-black uppercase tracking-widest text-gray-600 hover:text-violet-400 transition-colors"
                   >
                     All →
                   </button>
                 )}
               </div>
-
               {!selectedClient ? (
                 <div className="flex-1 flex items-center justify-center">
-                  <p className="text-xs text-gray-600 italic text-center">
-                    Select a client
-                  </p>
+                  <p className="text-xs text-gray-600 italic text-center">Select a client</p>
                 </div>
               ) : loadingSessions ? (
                 <div className="flex-1 flex items-center justify-center">
@@ -650,41 +592,27 @@ const res = await fetch("/api/sessions");
                 </div>
               ) : sessions.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center">
-                  <p className="text-xs text-gray-600 italic text-center">
-                    No sessions found
-                  </p>
+                  <p className="text-xs text-gray-600 italic text-center">No sessions found</p>
                 </div>
               ) : (
                 <div className="space-y-0.5 overflow-y-auto flex-1 pr-1 custom-scrollbar">
                   {sessions.map((session) => {
-                    const cfg =
-                      STATE_CONFIG[session.dominantState] ?? DEFAULT_STATE;
+                    const cfg = STATE_CONFIG[session.dominantState] ?? DEFAULT_STATE;
                     return (
                       <button
                         key={session.sessionId}
-                        onClick={() =>
-                          router.push(
-                            `/sessions?client=${encodeURIComponent(
-                              selectedClient.name
-                            )}`
-                          )
-                        }
+                        onClick={() => router.push(`/sessions?client=${encodeURIComponent(selectedClient.name)}`)}
                         className="w-full text-left px-3 py-2.5 rounded-xl transition-all hover:bg-gray-800 group"
                       >
                         <div className="flex items-start gap-2">
                           <SessionStateDot state={session.dominantState} />
                           <div className="min-w-0 flex-1">
-                            <div className="text-[10px] font-mono text-gray-500 truncate">
-                              {session.sessionId}
-                            </div>
+                            <div className="text-[10px] font-mono text-gray-500 truncate">{session.sessionId}</div>
                             <div className="text-xs text-gray-300 group-hover:text-white transition-colors truncate mt-0.5 font-medium">
                               {session.label || "—"}
                             </div>
                           </div>
-                          <span
-                            className="text-[9px] font-mono flex-shrink-0 mt-0.5"
-                            style={{ color: cfg.color }}
-                          >
+                          <span className="text-[9px] font-mono flex-shrink-0 mt-0.5" style={{ color: cfg.color }}>
                             {session.jobCount}j
                           </span>
                         </div>
@@ -696,24 +624,36 @@ const res = await fetch("/api/sessions");
             </div>
           </div>
 
-          {/* ── MAIN CONTENT ── */}
+          {/* MAIN CONTENT */}
           <div className="col-span-7">
             {!selectedHost ? (
               <div className="h-full min-h-[600px] flex items-center justify-center border border-dashed border-gray-800 rounded-3xl bg-gray-900/20">
                 <div className="text-center p-12">
+                  {likelyRealAlerts.length > 0 && (
+                    <div className="mb-8 p-4 rounded-2xl bg-red-950/30 border border-red-900/40">
+                      <p className="text-red-400 font-black uppercase tracking-widest text-[10px] mb-3">
+                        🔴 {likelyRealAlerts.length} node{likelyRealAlerts.length > 1 ? "s" : ""} in trouble
+                      </p>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto custom-scrollbar">
+                        {likelyRealAlerts.map((a) => (
+                          <div key={a.eventid} className="text-left px-3 py-2 rounded-xl bg-red-900/20 border border-red-900/30">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-[10px] font-bold text-red-300">{a.node}</span>
+                              <span className="text-[9px] text-gray-500 truncate">{a.zabbix_hostname}</span>
+                            </div>
+                            <p className="text-[9px] text-gray-500 truncate mt-0.5">{a.trigger_name}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <Monitor className="w-20 h-20 mx-auto text-gray-800 mb-6" />
                   <p className="text-xl font-light text-gray-500 max-w-sm mx-auto">
                     Select a client and service to view metrics
                   </p>
                   {selectedClient && (
                     <button
-                      onClick={() =>
-                        router.push(
-                          `/sessions?client=${encodeURIComponent(
-                            selectedClient.name
-                          )}`
-                        )
-                      }
+                      onClick={() => router.push(`/sessions?client=${encodeURIComponent(selectedClient.name)}`)}
                       className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all bg-gray-800 hover:bg-emerald-900/40 hover:text-emerald-400 hover:ring-1 hover:ring-emerald-500/50 text-gray-400"
                     >
                       <LayoutGrid className="w-4 h-4" />
@@ -726,9 +666,7 @@ const res = await fetch("/api/sessions");
               <div className="h-[600px] flex items-center justify-center bg-gray-900 rounded-3xl">
                 <div className="flex flex-col items-center gap-4">
                   <Activity className="w-12 h-12 text-emerald-400 animate-spin" />
-                  <p className="text-emerald-400 font-bold uppercase tracking-widest text-xs">
-                    Fetching Data...
-                  </p>
+                  <p className="text-emerald-400 font-bold uppercase tracking-widest text-xs">Fetching Data...</p>
                 </div>
               </div>
             ) : (
@@ -740,53 +678,55 @@ const res = await fetch("/api/sessions");
                     <div className="text-emerald-400 text-xs font-black uppercase tracking-[0.2em] mb-2">
                       {selectedClient?.name}
                     </div>
-                    <h2 className="text-4xl font-black tracking-tight">
+                    <h2 className="text-4xl font-black tracking-tight flex items-center gap-3">
                       {selectedHost.name}
+                      {likelyRealAlerts.some((a) => a.zabbix_hostname === selectedHost.name) && (
+                        <span className="text-xs font-bold bg-red-500/20 text-red-400 border border-red-500/30 px-3 py-1 rounded-full uppercase tracking-widest animate-pulse">
+                          🔴 Alert Active
+                        </span>
+                      )}
                     </h2>
+
+                    {/* Show alert details if this host is in trouble */}
+                    {likelyRealAlerts
+                      .filter((a) => a.zabbix_hostname === selectedHost.name)
+                      .map((a) => (
+                        <div key={a.eventid} className="mt-3 px-4 py-2.5 rounded-xl bg-red-950/40 border border-red-900/30 text-xs">
+                          <p className="text-red-300 font-semibold">{a.trigger_name}</p>
+                          <p className="text-gray-500 mt-0.5">{a.reason}</p>
+                          {a.maia_services && <p className="text-orange-400 mt-0.5">MAIA: {a.maia_services}</p>}
+                        </div>
+                      ))
+                    }
+
                     <div className="flex items-center gap-4 mt-4 flex-wrap">
-                      <span
-                        className={`inline-flex items-center gap-2 px-5 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider shadow-lg ${
-                          selectedHost.available === "1"
-                            ? "bg-emerald-400 text-black shadow-emerald-400/20"
-                            : "bg-red-500 text-white shadow-red-500/20"
-                        }`}
-                      >
+                      <span className={`inline-flex items-center gap-2 px-5 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider shadow-lg ${
+                        selectedHost.available === "1"
+                          ? "bg-emerald-400 text-black shadow-emerald-400/20"
+                          : "bg-red-500 text-white shadow-red-500/20"
+                      }`}>
                         {selectedHost.available === "1" ? (
-                          <>
-                            <CheckCircle2 className="w-3 h-3" /> System Online
-                          </>
+                          <><CheckCircle2 className="w-3 h-3" /> System Online</>
                         ) : (
-                          <>
-                            <AlertCircle className="w-3 h-3" /> Connection Loss
-                          </>
+                          <><AlertCircle className="w-3 h-3" /> Connection Loss</>
                         )}
                       </span>
                       <button
-                        onClick={() =>
-                          router.push(`/metrics/${selectedHost.hostid}`)
-                        }
+                        onClick={() => router.push(`/metrics/${selectedHost.hostid}`)}
                         className="inline-flex items-center gap-2 px-5 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider transition-all bg-gray-800 hover:bg-sky-900/40 hover:text-sky-400 hover:ring-1 hover:ring-sky-500/50 text-gray-400"
                       >
                         <Activity className="w-3 h-3" />
                         View Service Metrics →
                       </button>
                       <button
-                        onClick={() =>
-                          router.push(
-                            `/sessions?client=${encodeURIComponent(
-                              selectedClient!.name
-                            )}`
-                          )
-                        }
+                        onClick={() => router.push(`/sessions?client=${encodeURIComponent(selectedClient!.name)}`)}
                         className="inline-flex items-center gap-2 px-5 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider transition-all bg-gray-800 hover:bg-violet-900/40 hover:text-violet-400 hover:ring-1 hover:ring-violet-500/50 text-gray-400"
                       >
                         <LayoutGrid className="w-3 h-3" />
                         View All Sessions →
                       </button>
                       {selectedHost.description && (
-                        <span className="text-gray-500 text-xs font-medium">
-                          {selectedHost.description}
-                        </span>
+                        <span className="text-gray-500 text-xs font-medium">{selectedHost.description}</span>
                       )}
                     </div>
                   </div>
@@ -794,103 +734,44 @@ const res = await fetch("/api/sessions");
 
                 {/* Metrics cards */}
                 <div className="grid grid-cols-3 gap-6">
-                  <div className="bg-gray-900 rounded-3xl p-8 border border-gray-800 relative overflow-hidden group">
-                    <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-20 transition-opacity">
-                      <Cpu className="w-16 h-16" />
-                    </div>
-                    <div className="flex items-center gap-3 text-emerald-400 mb-6 font-black tracking-widest text-[10px] uppercase">
-                      <Cpu className="w-4 h-4" />
-                      <span>CPU Utilization</span>
-                    </div>
-                    {cpuMetric ? (
-                      <div className="text-6xl font-mono font-black tracking-tighter relative z-10">
-                        {parseFloat(cpuMetric.lastvalue).toFixed(1)}
-                        <span className="text-xl text-gray-500 ml-1 font-bold uppercase tracking-normal">
-                          {cpuMetric.units || "%"}
-                        </span>
+                  {[
+                    { label: "CPU Utilization", icon: Cpu, color: "text-emerald-400", metric: cpuMetric },
+                    { label: "RAM Allocation",  icon: MemoryStick, color: "text-sky-400", metric: memoryMetric },
+                    { label: "Disk Usage",      icon: HardDrive, color: "text-amber-400", metric: diskMetric },
+                  ].map(({ label, icon: Icon, color, metric }) => (
+                    <div key={label} className="bg-gray-900 rounded-3xl p-8 border border-gray-800 relative overflow-hidden group">
+                      <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-20 transition-opacity">
+                        <Icon className="w-16 h-16" />
                       </div>
-                    ) : (
-                      <p className="text-gray-600 text-sm italic">
-                        Metric Unavailable
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="bg-gray-900 rounded-3xl p-8 border border-gray-800 relative overflow-hidden group">
-                    <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-20 transition-opacity">
-                      <MemoryStick className="w-16 h-16" />
-                    </div>
-                    <div className="flex items-center gap-3 text-sky-400 mb-6 font-black tracking-widest text-[10px] uppercase">
-                      <MemoryStick className="w-4 h-4" />
-                      <span>RAM Allocation</span>
-                    </div>
-                    {memoryMetric ? (
-                      <div className="text-6xl font-mono font-black tracking-tighter relative z-10">
-                        {parseFloat(memoryMetric.lastvalue).toFixed(1)}
-                        <span className="text-xl text-gray-500 ml-1 font-bold uppercase tracking-normal">
-                          {memoryMetric.units || "%"}
-                        </span>
+                      <div className={`flex items-center gap-3 ${color} mb-6 font-black tracking-widest text-[10px] uppercase`}>
+                        <Icon className="w-4 h-4" />
+                        <span>{label}</span>
                       </div>
-                    ) : (
-                      <p className="text-gray-600 text-sm italic">
-                        Metric Unavailable
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="bg-gray-900 rounded-3xl p-8 border border-gray-800 relative overflow-hidden group">
-                    <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-20 transition-opacity">
-                      <HardDrive className="w-16 h-16" />
+                      {metric ? (
+                        <div className="text-6xl font-mono font-black tracking-tighter relative z-10">
+                          {parseFloat(metric.lastvalue).toFixed(1)}
+                          <span className="text-xl text-gray-500 ml-1 font-bold uppercase tracking-normal">
+                            {metric.units || "%"}
+                          </span>
+                        </div>
+                      ) : (
+                        <p className="text-gray-600 text-sm italic">Metric Unavailable</p>
+                      )}
                     </div>
-                    <div className="flex items-center gap-3 text-amber-400 mb-6 font-black tracking-widest text-[10px] uppercase">
-                      <HardDrive className="w-4 h-4" />
-                      <span>Disk Usage</span>
-                    </div>
-                    {diskMetric ? (
-                      <div className="text-6xl font-mono font-black tracking-tighter relative z-10">
-                        {parseFloat(diskMetric.lastvalue).toFixed(1)}
-                        <span className="text-xl text-gray-500 ml-1 font-bold uppercase tracking-normal">
-                          {diskMetric.units || "%"}
-                        </span>
-                      </div>
-                    ) : (
-                      <p className="text-gray-600 text-sm italic">
-                        Metric Unavailable
-                      </p>
-                    )}
-                  </div>
+                  ))}
                 </div>
 
-                {/* Metrics Charts */}
+                {/* Charts */}
                 <div className="grid grid-cols-1 gap-8">
                   {[
-                    {
-                      title: "CPU Utilization Trend",
-                      icon: <Cpu className="w-5 h-5 text-emerald-400" />,
-                      data: cpuHistory,
-                      color: "#10b981",
-                    },
-                    {
-                      title: "RAM Allocation Trend",
-                      icon: <MemoryStick className="w-5 h-5 text-sky-400" />,
-                      data: ramHistory,
-                      color: "#0ea5e9",
-                    },
-                    {
-                      title: "Disk Usage Trend",
-                      icon: <HardDrive className="w-5 h-5 text-amber-500" />,
-                      data: diskHistory,
-                      color: "#f59e0b",
-                    },
+                    { title: "CPU Utilization Trend", icon: <Cpu className="w-5 h-5 text-emerald-400" />, data: cpuHistory, color: "#10b981" },
+                    { title: "RAM Allocation Trend",  icon: <MemoryStick className="w-5 h-5 text-sky-400" />, data: ramHistory, color: "#0ea5e9" },
+                    { title: "Disk Usage Trend",      icon: <HardDrive className="w-5 h-5 text-amber-500" />, data: diskHistory, color: "#f59e0b" },
                   ].map(({ title, icon, data, color }) => (
-                    <div
-                      key={title}
-                      className="bg-gray-900 rounded-3xl p-8 shadow-xl shadow-black/10 border border-gray-800"
-                    >
+                    <div key={title} className="bg-gray-900 rounded-3xl p-8 shadow-xl shadow-black/10 border border-gray-800">
                       <div className="flex items-center justify-between mb-10">
                         <h3 className="font-black text-xs uppercase tracking-[0.2em] flex items-center gap-3">
-                          {icon}
-                          {title}
+                          {icon}{title}
                         </h3>
                         {timeframeSelector}
                       </div>
@@ -917,32 +798,18 @@ const res = await fetch("/api/sessions");
                       <table className="w-full">
                         <thead>
                           <tr className="border-b border-gray-800 text-left">
-                            <th className="pb-6 text-[9px] font-black text-gray-600 uppercase tracking-widest pl-4">
-                              Timestamp
-                            </th>
-                            <th className="pb-6 text-[9px] font-black text-gray-600 uppercase tracking-widest">
-                              Event Description
-                            </th>
-                            <th className="pb-6 text-[9px] font-black text-gray-600 uppercase tracking-widest text-right pr-4">
-                              Severity
-                            </th>
+                            <th className="pb-6 text-[9px] font-black text-gray-600 uppercase tracking-widest pl-4">Timestamp</th>
+                            <th className="pb-6 text-[9px] font-black text-gray-600 uppercase tracking-widest">Event Description</th>
+                            <th className="pb-6 text-[9px] font-black text-gray-600 uppercase tracking-widest text-right pr-4">Severity</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-800/30">
                           {problems.map((problem) => (
-                            <tr
-                              key={problem.eventid}
-                              className="group transition-colors hover:bg-gray-850/30"
-                            >
+                            <tr key={problem.eventid} className="group transition-colors hover:bg-gray-850/30">
                               <td className="py-5 text-[10px] text-gray-500 font-mono pl-4">
-                                {new Date(
-                                  parseInt(problem.clock) * 1000
-                                ).toLocaleString("fr-FR", {
-                                  day: "2-digit",
-                                  month: "2-digit",
-                                  year: "2-digit",
-                                  hour: "2-digit",
-                                  minute: "2-digit",
+                                {new Date(parseInt(problem.clock) * 1000).toLocaleString("fr-FR", {
+                                  day: "2-digit", month: "2-digit", year: "2-digit",
+                                  hour: "2-digit", minute: "2-digit",
                                 })}
                               </td>
                               <td className="py-5 pr-4">
@@ -951,21 +818,14 @@ const res = await fetch("/api/sessions");
                                 </div>
                               </td>
                               <td className="py-5 text-right pr-4">
-                                <span
-                                  className={`px-3 py-1 text-[8px] rounded-full font-black uppercase tracking-tighter shadow-sm ${
-                                    parseInt(problem.severity) >= 4
-                                      ? "bg-red-500 text-white"
-                                      : parseInt(problem.severity) === 3
-                                      ? "bg-orange-500 text-black"
-                                      : "bg-yellow-400 text-black"
-                                  }`}
-                                >
-                                  {parseInt(problem.severity) >= 5
-                                    ? "Critical"
-                                    : parseInt(problem.severity) === 4
-                                    ? "High"
-                                    : parseInt(problem.severity) === 3
-                                    ? "Average"
+                                <span className={`px-3 py-1 text-[8px] rounded-full font-black uppercase tracking-tighter shadow-sm ${
+                                  parseInt(problem.severity) >= 4 ? "bg-red-500 text-white"
+                                  : parseInt(problem.severity) === 3 ? "bg-orange-500 text-black"
+                                  : "bg-yellow-400 text-black"
+                                }`}>
+                                  {parseInt(problem.severity) >= 5 ? "Critical"
+                                    : parseInt(problem.severity) === 4 ? "High"
+                                    : parseInt(problem.severity) === 3 ? "Average"
                                     : "Warning"}
                                 </span>
                               </td>

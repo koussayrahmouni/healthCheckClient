@@ -1,4 +1,4 @@
-// app/api/sessions/route.ts
+// app/api/sessions/route.ts second project
 import { NextResponse } from "next/server";
 
 export async function GET() {

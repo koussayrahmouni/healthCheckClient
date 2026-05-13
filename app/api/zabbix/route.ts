@@ -1,4 +1,4 @@
-// app/api/zabbix/route.ts
+// app/api/zabbix/route.ts second project 
 import { callZabbix } from "@/lib/zabbix";
 import { NextRequest, NextResponse } from "next/server";
 
